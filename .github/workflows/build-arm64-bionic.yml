@@ -1,0 +1,75 @@
+name: build-linux-arm64-bionic
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build OCCT 7.9.3 + OcctNetNative in Ubuntu 18.04 (arm64)
+        run: |
+          cat > /tmp/inside.sh <<'EOF'
+          #!/bin/bash
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git curl ca-certificates xz-utils \
+            libgl1-mesa-dev libglu1-mesa-dev libx11-dev libxext-dev libxi-dev libxmu-dev
+
+          curl -fsSL -o /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-aarch64.tar.gz
+          tar -xzf /tmp/cmake.tar.gz -C /opt
+          export PATH=/opt/cmake-3.31.6-linux-aarch64/bin:$PATH
+          cmake --version
+          g++ --version
+
+          git clone --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git /tmp/occt
+
+          cmake -S /tmp/occt -B /tmp/occt-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_MODULE_FoundationClasses=ON \
+            -DBUILD_MODULE_ModelingData=ON \
+            -DBUILD_MODULE_ModelingAlgorithms=ON \
+            -DBUILD_MODULE_Visualization=ON \
+            -DBUILD_MODULE_ApplicationFramework=ON \
+            -DBUILD_MODULE_DataExchange=ON \
+            -DBUILD_MODULE_Draw=OFF \
+            -DBUILD_DOC_Overview=OFF \
+            -DUSE_FREETYPE=OFF \
+            -DUSE_TBB=OFF \
+            -DUSE_VTK=OFF \
+            -DUSE_RAPIDJSON=OFF \
+            -DUSE_DRACO=OFF \
+            -DUSE_OPENVR=OFF
+          cmake --build /tmp/occt-build -j"$(nproc)"
+          cmake --install /tmp/occt-build --prefix /opt/occt
+
+          cmake -S /work/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=/opt/occt \
+            -DOpenCASCADE_DIR=/opt/occt/lib/cmake/opencascade
+          cmake --build /tmp/native-build -j"$(nproc)"
+
+          mkdir -p /work/out/linux-arm64
+          cp -L /tmp/native-build/libOcctNetNative.so /work/out/linux-arm64/
+          cp -L /opt/occt/lib/libTK*.so* /work/out/linux-arm64/
+          chmod -R a+rX /work/out
+          ls -la /work/out/linux-arm64
+          echo "=== NEEDED ==="
+          readelf -d /work/out/linux-arm64/libOcctNetNative.so | grep -i needed || true
+          echo "=== max GLIBC version needed (should be <= 2.27) ==="
+          for f in /work/out/linux-arm64/libOcctNetNative.so /work/out/linux-arm64/libTKernel.so*; do
+            echo -n "$(basename $f): "
+            objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+          done
+          EOF
+          chmod +x /tmp/inside.sh
+          docker run --rm -v /tmp/inside.sh:/inside.sh:ro -v "$PWD:/work" -w /work ubuntu:18.04 /inside.sh
+
+      - name: Upload linux-arm64 bionic libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-bionic
+          path: out/linux-arm64

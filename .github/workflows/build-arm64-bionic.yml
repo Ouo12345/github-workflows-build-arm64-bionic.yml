@@ -9,6 +9,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache OCCT install (Ubuntu 18.04 arm64)
+        uses: actions/cache@v4
+        with:
+          path: occt-install
+          key: occt-7.9.3-bionic-arm64-v2
+
       - name: Build OCCT 7.9.3 + OcctNetNative in Ubuntu 18.04 (arm64)
         run: |
           cat > /tmp/inside.sh <<'EOF'
@@ -26,41 +32,50 @@ jobs:
           cmake --version
           g++ --version
 
-          git clone --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git /tmp/occt
+          if [ ! -f /work/occt-install/lib/libTKernel.so.7.9.3 ]; then
+            git clone --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git /tmp/occt
 
-          cmake -S /tmp/occt -B /tmp/occt-build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_MODULE_FoundationClasses=ON \
-            -DBUILD_MODULE_ModelingData=ON \
-            -DBUILD_MODULE_ModelingAlgorithms=ON \
-            -DBUILD_MODULE_Visualization=ON \
-            -DBUILD_MODULE_ApplicationFramework=ON \
-            -DBUILD_MODULE_DataExchange=ON \
-            -DBUILD_MODULE_Draw=OFF \
-            -DBUILD_DOC_Overview=OFF \
-            -DUSE_FREETYPE=OFF \
-            -DUSE_TBB=OFF \
-            -DUSE_VTK=OFF \
-            -DUSE_RAPIDJSON=OFF \
-            -DUSE_DRACO=OFF \
-            -DUSE_OPENVR=OFF
-          cmake --build /tmp/occt-build -j"$(nproc)"
-          cmake --install /tmp/occt-build --prefix /opt/occt
+            cmake -S /tmp/occt -B /tmp/occt-build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_MODULE_FoundationClasses=ON \
+              -DBUILD_MODULE_ModelingData=ON \
+              -DBUILD_MODULE_ModelingAlgorithms=ON \
+              -DBUILD_MODULE_Visualization=ON \
+              -DBUILD_MODULE_ApplicationFramework=ON \
+              -DBUILD_MODULE_DataExchange=ON \
+              -DBUILD_MODULE_Draw=OFF \
+              -DBUILD_DOC_Overview=OFF \
+              -DUSE_FREETYPE=OFF \
+              -DUSE_TBB=OFF \
+              -DUSE_VTK=OFF \
+              -DUSE_RAPIDJSON=OFF \
+              -DUSE_DRACO=OFF \
+              -DUSE_OPENVR=OFF
+            cmake --build /tmp/occt-build -j"$(nproc)"
+            cmake --install /tmp/occt-build --prefix /work/occt-install
+          else
+            echo "OCCT install restored from cache, skip build"
+          fi
+
+          # 修复 OCCT 7.9.3 安装出的 cmake 配置里未替换的占位符
+          sed -i 's/\${OCCT_INSTALL_BIN_LETTER}//g' /work/occt-install/lib/cmake/opencascade/*.cmake
 
           cmake -S /work/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH=/opt/occt \
-            -DOpenCASCADE_DIR=/opt/occt/lib/cmake/opencascade
+            -DCMAKE_PREFIX_PATH=/work/occt-install \
+            -DOpenCASCADE_DIR=/work/occt-install/lib/cmake/opencascade
           cmake --build /tmp/native-build -j"$(nproc)"
 
           mkdir -p /work/out/linux-arm64
           cp -L /tmp/native-build/libOcctNetNative.so /work/out/linux-arm64/
-          cp -L /opt/occt/lib/libTK*.so* /work/out/linux-arm64/
+          cp -L /work/occt-install/lib/libTK*.so* /work/out/linux-arm64/
           chmod -R a+rX /work/out
           ls -la /work/out/linux-arm64
-          echo "=== NEEDED ==="
+
+          echo "=== NEEDED of native bridge ==="
           readelf -d /work/out/linux-arm64/libOcctNetNative.so | grep -i needed || true
-          echo "=== max GLIBC version needed (should be <= 2.27) ==="
-          for f in /work/out/linux-arm64/libOcctNetNative.so /work/out/linux-arm64/libTKernel.so*; do
+
+          echo "=== max GLIBC version needed per library ==="
+          for f in /work/out/linux-arm64/libOcctNetNative.so /work/out/linux-arm64/*.so.7.9.3; do
             echo -n "$(basename $f): "
             objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
           done

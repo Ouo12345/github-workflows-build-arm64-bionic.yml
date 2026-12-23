@@ -60,9 +60,21 @@ jobs:
           # 修复 OCCT 7.9.3 安装出的 cmake 配置里未替换的占位符
           sed -i 's/\${OCCT_INSTALL_BIN_LETTER}//g' /work/occt-install/lib/cmake/opencascade/*.cmake
 
+          # 显式找到 OCCT 头文件目录（Standard_Failure.hxx 所在目录）
+          HXX="$(find /work/occt-install -name Standard_Failure.hxx | head -n 1)"
+          if [ -z "$HXX" ]; then
+            echo "ERROR: Standard_Failure.hxx not found under /work/occt-install"
+            ls -la /work/occt-install
+            exit 1
+          fi
+          OCCT_INCLUDE="$(dirname "$HXX")"
+          echo "OCCT headers at: ${OCCT_INCLUDE}"
+
           cmake -S /work/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH=/work/occt-install \
-            -DOpenCASCADE_DIR=/work/occt-install/lib/cmake/opencascade
+            -DOpenCASCADE_DIR=/work/occt-install/lib/cmake/opencascade \
+            -DCMAKE_CXX_FLAGS="-I${OCCT_INCLUDE}" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath-link,/work/occt-install/lib"
           cmake --build /tmp/native-build -j"$(nproc)"
 
           mkdir -p /work/out/linux-arm64

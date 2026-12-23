@@ -9,11 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache OCCT install (Ubuntu 18.04 arm64)
-        uses: actions/cache@v4
+      - name: Restore OCCT cache
+        uses: actions/cache/restore@v4
         with:
           path: occt-install
-          key: occt-7.9.3-bionic-arm64-v2
+          key: occt-7.9.3-bionic-arm64-v3
 
       - name: Build OCCT 7.9.3 + OcctNetNative in Ubuntu 18.04 (arm64)
         run: |
@@ -32,10 +32,12 @@ jobs:
           cmake --version
           g++ --version
 
-          if [ ! -f /work/occt-install/lib/libTKernel.so.7.9.3 ]; then
+          if [ ! -f /work/occt-install/lib/libTKernel.so.7.9.3 ] || [ ! -f /work/occt-install/include/opencascade/Standard_Failure.hxx ]; then
+            rm -rf /work/occt-install
             git clone --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git /tmp/occt
 
             cmake -S /tmp/occt -B /tmp/occt-build \
+              -DCMAKE_INSTALL_PREFIX=/work/occt-install \
               -DCMAKE_BUILD_TYPE=Release \
               -DBUILD_MODULE_FoundationClasses=ON \
               -DBUILD_MODULE_ModelingData=ON \
@@ -52,7 +54,7 @@ jobs:
               -DUSE_DRACO=OFF \
               -DUSE_OPENVR=OFF
             cmake --build /tmp/occt-build -j"$(nproc)"
-            cmake --install /tmp/occt-build --prefix /work/occt-install
+            cmake --install /tmp/occt-build
           else
             echo "OCCT install restored from cache, skip build"
           fi
@@ -60,15 +62,18 @@ jobs:
           # 修复 OCCT 7.9.3 安装出的 cmake 配置里未替换的占位符
           sed -i 's/\${OCCT_INSTALL_BIN_LETTER}//g' /work/occt-install/lib/cmake/opencascade/*.cmake
 
-          # 显式找到 OCCT 头文件目录（Standard_Failure.hxx 所在目录）
-          HXX="$(find /work/occt-install -name Standard_Failure.hxx | head -n 1)"
-          if [ -z "$HXX" ]; then
-            echo "ERROR: Standard_Failure.hxx not found under /work/occt-install"
-            ls -la /work/occt-install
-            exit 1
+          OCCT_INCLUDE=/work/occt-install/include/opencascade
+          if [ ! -f "$OCCT_INCLUDE/Standard_Failure.hxx" ]; then
+            HXX="$(find /work/occt-install /usr/local/include /tmp/occt-build /tmp/occt/src -name Standard_Failure.hxx 2>/dev/null | head -n 1 || true)"
+            if [ -z "$HXX" ]; then
+              echo "ERROR: Standard_Failure.hxx not found"
+              find /work/occt-install -maxdepth 2
+              exit 1
+            fi
+            OCCT_INCLUDE="$(dirname "$HXX")"
           fi
-          OCCT_INCLUDE="$(dirname "$HXX")"
           echo "OCCT headers at: ${OCCT_INCLUDE}"
+          ls "$OCCT_INCLUDE" | wc -l
 
           cmake -S /work/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH=/work/occt-install \
@@ -94,6 +99,13 @@ jobs:
           EOF
           chmod +x /tmp/inside.sh
           docker run --rm -v /tmp/inside.sh:/inside.sh:ro -v "$PWD:/work" -w /work ubuntu:18.04 /inside.sh
+
+      - name: Save OCCT cache
+        if: always() && hashFiles('occt-install/lib/libTKernel.so.7.9.3') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: occt-install
+          key: occt-7.9.3-bionic-arm64-v3
 
       - name: Upload linux-arm64 bionic libs
         uses: actions/upload-artifact@v4
